@@ -72,6 +72,9 @@ struct MainView: View {
                 model.attempt { try model.store.rename(recording, to: title) }
             }
         }
+        .sheet(item: $model.merging) { recording in
+            MergeSheet(model: model, recordings: recordings, initial: recording)
+        }
         .sheet(item: $model.editingChapter) { edit in
             RenameSheet(original: edit.chapter.title) { title in
                 model.renameChapter(edit.chapter.id, in: edit.recording, to: title)

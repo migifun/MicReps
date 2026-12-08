@@ -43,7 +43,8 @@ final class ProcessingQueue {
     }
 
     func enqueuePending() throws {
-        for recording in try store.all().reversed() {
+        let hidden = try store.hiddenIDs()
+        for recording in try store.all().reversed() where !hidden.contains(recording.id) {
             // 前回はApple Intelligenceが使えなかったものも、今は使えるかもしれない。
             if recording.chapterState == .unavailable { try store.markChapters(recording, .pending) }
             if recording.reviewState == .unavailable { try store.markReview(recording, .pending) }
@@ -133,7 +134,9 @@ final class ProcessingQueue {
                     if let recording = store.recording(id) { try store.attachTimes(rebuilt, to: recording) }
                 }
             }
-            outcome = .success(try await SpeakingAnalyzer.analyze(url, sentences: transcript.sentences, onProgress: report))
+            outcome = .success(try await SpeakingAnalyzer.analyze(
+                url, sentences: transcript.sentences, seams: recording.seams, onProgress: report
+            ))
         } catch {
             outcome = .failure(error)
         }

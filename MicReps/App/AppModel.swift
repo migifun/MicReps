@@ -27,6 +27,12 @@ final class AppModel {
     var showsImporter = false
     var confirmsEmptyTrash = false
     var confirmingRegeneration: Recording?
+    /// 「ほかの録音とつなげる」の窓で、最初に選んでおく録音。
+    var merging: Recording?
+    /// つなげている最中の数。続きの録音が重なることもあるので数で持つ。
+    private(set) var mergesRunning = 0
+    var isMerging: Bool { mergesRunning > 0 }
+    @ObservationIgnored private var attaching: Set<UUID> = []
     private(set) var justCopied = false
 
     @ObservationIgnored private let lock: InstanceLock
@@ -65,12 +71,17 @@ final class AppModel {
         imports.onImported = { [weak self] in self?.selection = $0.id }
         queue.onNotice = { [weak self] in self?.notices.append($0) }
         store.onReady = { [weak self] id in
-            guard let self, self.store.recording(id)?.needsTranscription == true else { return }
-            self.queue.enqueue(id)
+            guard let self, let recording = self.store.recording(id) else { return }
+            if recording.continuationOf != nil {
+                self.attachContinuation(recording)
+            } else if recording.needsTranscription, (try? self.store.hiddenIDs().contains(id)) == false {
+                self.queue.enqueue(id)
+            }
         }
         recorder.onNotice = { [weak self] in self?.notices.append($0) }
         recorder.onPermissionDenied = { [weak self] in self?.showsPermissionAlert = true }
-        recorder.onFinished = { [weak self] in self?.selection = $0.id }
+        // 続きの録音は一覧に出さないので、つなげる先を選んでおく。
+        recorder.onFinished = { [weak self] in self?.selection = $0.continuationOf ?? $0.id }
     }
 
     func launch() {
@@ -78,6 +89,10 @@ final class AppModel {
             let recovered = try store.recover()
             try store.purgeExpiredTrash()
             try queue.enqueuePending()
+            // つなげる前に落ちた続きの録音。保存が終わっていないものは、終わったときにつなげる。
+            for recording in try store.all() where recording.continuationOf != nil && recording.state == .ready {
+                attachContinuation(recording)
+            }
             if recovered > 0 {
                 notices.append("前回正しく終了しなかった録音を\(recovered)件復元しました。")
             }
@@ -95,6 +110,13 @@ final class AppModel {
             player.pause()
             Task { await recorder.start() }
         }
+    }
+
+    /// 選んだ録音の続きを録る。録り終えると、元の録音の後ろにつなげた録音ができる。
+    func continueRecording(_ recording: Recording) {
+        guard !recorder.isActive, recording.state == .ready, recording.trashedAt == nil else { return }
+        player.pause()
+        Task { await recorder.start(continuing: recording) }
     }
 
     func togglePause() {
@@ -125,7 +147,65 @@ final class AppModel {
 
     func moveToTrash(_ recording: Recording) {
         attempt { try store.moveToTrash(recording) }
-        if recording.trashedAt != nil { releaseIfSelected(recording) }
+        guard recording.trashedAt != nil else { return }
+        releaseIfSelected(recording)
+        // つなげた録音を消すと、元の録音が一覧に戻る。まだ処理していなければ、ここで始める。
+        enqueueVisible(recording.sourceIDs)
+    }
+
+    private func enqueueVisible(_ ids: [UUID]) {
+        guard let hidden = try? store.hiddenIDs() else { return }
+        for id in ids where !hidden.contains(id) {
+            if store.recording(id)?.needsProcessing == true { queue.enqueue(id) }
+        }
+    }
+
+    // MARK: - つなげる
+
+    /// 録音を並び順どおりにつなげる。元の録音はそのまま残る。
+    func merge(_ recordings: [Recording]) {
+        mergesRunning += 1
+        Task {
+            defer { mergesRunning -= 1 }
+            do {
+                let merged = try await store.merge(recordings, freeSpace: DiskSpace.available(at: store.paths.root))
+                selection = merged.id
+            } catch {
+                notices.append("録音をつなげられませんでした。\(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// 続きの録音を、元の録音の後ろにつなげる。つなげられなければ、別の録音として残す。
+    private func attachContinuation(_ take: Recording) {
+        guard let targetID = take.continuationOf else { return }
+        let takeID = take.id
+        guard let target = store.recording(targetID), target.state == .ready, target.trashedAt == nil else {
+            keepSeparate(takeID, reason: "元の録音が見つからないため")
+            return
+        }
+        guard attaching.insert(takeID).inserted else { return }
+        mergesRunning += 1
+        Task {
+            defer {
+                mergesRunning -= 1
+                attaching.remove(takeID)
+            }
+            do {
+                guard let take = store.recording(takeID) else { return }
+                let merged = try await store.merge([target, take], freeSpace: DiskSpace.available(at: store.paths.root))
+                if selection == targetID || selection == takeID { selection = merged.id }
+            } catch {
+                keepSeparate(takeID, reason: error.localizedDescription)
+            }
+        }
+    }
+
+    private func keepSeparate(_ id: UUID, reason: String) {
+        guard let take = store.recording(id) else { return }
+        attempt { try store.detachContinuation(take) }
+        if take.needsProcessing { queue.enqueue(id) }
+        notices.append("続きの録音を元の録音につなげられなかったため、別の録音として残しました。\(reason)")
     }
 
     func deletePermanently(_ recording: Recording) {
@@ -138,6 +218,8 @@ final class AppModel {
             try store.restore(recording)
             if recording.needsProcessing { queue.enqueue(recording.id) }
         }
+        // つなげた録音を戻すと、元の録音はまた一覧から消える。
+        if let selection, recording.sourceIDs.contains(selection) { self.selection = recording.id }
     }
 
     func emptyTrash() {

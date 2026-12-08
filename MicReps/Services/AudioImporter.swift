@@ -45,13 +45,13 @@ enum AudioImporter {
     }
 
     /// 変換中は、展開した音声と圧縮後の両方が一時的に必要になる。
-    private static func check(_ freeSpace: Int64?, seconds: Double) throws {
+    static func check(_ freeSpace: Int64?, seconds: Double) throws {
         guard let freeSpace, seconds.isFinite else { return }
         let needed = Int64(seconds * (96_000 + 10_000)) + DiskSpace.critical
         if freeSpace < needed { throw Failure.noSpace }
     }
 
-    private static func read(
+    static func read(
         _ file: AVAudioFile, into writer: CaptureWriter, onProgress: (Double) -> Void
     ) throws {
         guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 65_536) else {

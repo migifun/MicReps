@@ -9,16 +9,20 @@ enum SpeakingAnalyzer {
 
     @concurrent
     static func analyze(
-        _ url: URL, sentences: [Sentence], onProgress: @escaping @Sendable (Double) -> Void = { _ in }
+        _ url: URL, sentences: [Sentence], seams: [Double] = [],
+        onProgress: @escaping @Sendable (Double) -> Void = { _ in }
     ) async throws -> SpeakingAnalysis {
         let frames = try VoiceMeter.measure(url) { onProgress($0 * 0.9) }
-        let result = analyze(frames, sentences: sentences)
+        let result = analyze(frames, sentences: sentences, seams: seams)
         onProgress(1)
         return result
     }
 
-    static func analyze(_ frames: VoiceFrames, sentences: [Sentence]) -> SpeakingAnalysis {
-        let levels = frames.level.sorted()
+    /// seams はつなげた録音のつなぎ目。直前に入れた無音は、雑音の基準にも間にも数えない。
+    static func analyze(_ frames: VoiceFrames, sentences: [Sentence], seams: [Double] = []) -> SpeakingAnalysis {
+        let gaps = seams.map { max(0, $0 - AudioMerger.gap)..<$0 }
+        let inGap = Set(gaps.flatMap { frames.frame(at: $0.lowerBound)..<frames.frame(at: $0.upperBound) })
+        let levels = frames.level.indices.filter { !inGap.contains($0) }.map { frames.level[$0] }.sorted()
         let floor = levels.isEmpty ? -90 : levels[levels.count / 10]
         let peak = levels.isEmpty ? -90 : levels[min(levels.count - 1, levels.count * 99 / 100)]
         // 雑音と話し声の差が小さい録音では、雑音のすぐ上を基準にする。
@@ -26,10 +30,16 @@ enum SpeakingAnalyzer {
 
         let speechStart = sentences.first?.start ?? 0
         let speechEnd = sentences.last?.end ?? frames.duration
-        let pauses = findPauses(frames, threshold: threshold).filter {
+        let found = findPauses(frames, threshold: threshold).filter {
             $0.start >= speechStart - 0.05 && $0.start + $0.length <= speechEnd + 0.3
         }
-        let silent = pauses.filter { $0.length >= SpeakingAnalysis.silenceLimit }.reduce(0) { $0 + $1.length }
+        // つなぎ目をまたぐ無音は、録音の切れ目であって話の間ではない。話していた時間からも除く。
+        let isSeam = { (pause: SpeakingAnalysis.Pause) in
+            gaps.contains { $0.overlaps(pause.start..<(pause.start + pause.length)) }
+        }
+        let pauses = found.filter { !isSeam($0) }
+        let seamTime = found.filter(isSeam).reduce(0) { $0 + $1.length }
+        let silent = pauses.filter { $0.length >= SpeakingAnalysis.silenceLimit }.reduce(0) { $0 + $1.length } + seamTime
         let voicedPitch = zip(frames.level, frames.pitch).compactMap { $0 > threshold && $1 > 0 ? $1 : nil }
         let medianPitch = SpeakingAnalysis.median(voicedPitch) ?? 0
         let graph = contour(frames, threshold: threshold, medianPitch: medianPitch)

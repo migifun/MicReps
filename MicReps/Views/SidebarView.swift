@@ -12,7 +12,10 @@ struct SidebarView: View {
     }
 
     private var active: [Recording] {
-        recordings.filter { $0.trashedAt == nil && $0.state != .recording && matches($0) }
+        let hidden = Recording.hiddenIDs(in: recordings)
+        return recordings.filter {
+            $0.trashedAt == nil && $0.state != .recording && !hidden.contains($0.id) && matches($0)
+        }
     }
 
     private var trashed: [Recording] {
@@ -51,6 +54,10 @@ struct SidebarView: View {
         }
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 8) {
+            if model.isMerging {
+                ProgressView { Text("録音をつなげています…").font(.caption) }
+                    .progressViewStyle(.linear)
+            }
             if let name = model.imports.currentName {
                 ProgressView(value: model.imports.progress) {
                     Text(model.imports.waiting.isEmpty ? "取り込み中: \(name)" : "取り込み中: \(name)(ほか\(model.imports.waiting.count)件)")
@@ -85,8 +92,19 @@ struct SidebarView: View {
         }
         Menu("書き出す") { ExportButtons(model: model, recording: recording) }
         Divider()
-        Button("削除", role: .destructive) { model.moveToTrash(recording) }
-            .disabled(!recording.isSettled)
+        Button("続きを録音") { model.continueRecording(recording) }
+            .disabled(recording.state != .ready)
+        Button("ほかの録音とつなげる…") { model.merging = recording }
+            .disabled(recording.state != .ready)
+        Divider()
+        if recording.isMerged {
+            Button("つなぎを解除", role: .destructive) { model.moveToTrash(recording) }
+                .disabled(!recording.isSettled)
+                .help("つなげた録音を「最近削除した項目」に移し、元の録音を一覧に戻します。")
+        } else {
+            Button("削除", role: .destructive) { model.moveToTrash(recording) }
+                .disabled(!recording.isSettled)
+        }
     }
 
     @ViewBuilder
@@ -112,7 +130,16 @@ private struct RecordingRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(recording.title).fontWeight(.medium).lineLimit(1)
+            HStack(spacing: 4) {
+                if recording.isMerged {
+                    Image(systemName: "link")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .help("\(recording.sourceIDs.count)つの録音をつなげたもの")
+                        .accessibilityLabel("つなげた録音")
+                }
+                Text(recording.title).fontWeight(.medium).lineLimit(1)
+            }
             HStack {
                 Text(recording.createdAt, format: .dateTime.month().day().hour().minute())
                 Spacer()

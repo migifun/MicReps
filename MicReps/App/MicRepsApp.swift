@@ -83,6 +83,13 @@ struct RecordingCommands: Commands {
             Button(model.recorder.state == .paused ? "録音を再開" : "録音を一時停止") { model.togglePause() }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
                 .disabled(!model.recorder.isActive)
+            Button("選んだ録音の続きを録音") {
+                if let recording = model.selectedRecording { model.continueRecording(recording) }
+            }
+            .keyboardShortcut("r", modifiers: [.command, .shift])
+            .disabled(model.recorder.isActive || model.selectedRecording?.state != .ready)
+            Button("ほかの録音とつなげる…") { model.merging = model.selectedRecording }
+                .disabled(model.recorder.isActive || model.selectedRecording?.state != .ready)
             Divider()
             Button("文字起こしの全文をコピー") {
                 if let recording = model.selectedRecording { model.copyTranscript(of: recording, format: .plain) }
