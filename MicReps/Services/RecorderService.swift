@@ -51,7 +51,8 @@ final class RecorderService {
         }
     }
 
-    func start() async {
+    /// continuing を渡すと、その録音の続きとして録る。
+    func start(continuing target: Recording? = nil) async {
         guard state == .idle, !isStarting else { return }
         isStarting = true
         defer { isStarting = false }
@@ -68,7 +69,7 @@ final class RecorderService {
 
         var created: Recording?
         do {
-            let recording = try store.createForRecording()
+            let recording = try store.createForRecording(continuing: target)
             created = recording
             let writer = try CaptureWriter(url: store.paths.caf(recording.id))
             self.writer = writer

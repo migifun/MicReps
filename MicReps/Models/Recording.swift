@@ -64,6 +64,14 @@ final class Recording {
     var reviewMessage: String?
     var reviewData: Data?
 
+    // つなげた録音で追加。
+    /// つなげた元の録音(並び順どおり)。空なら普通の録音。元の録音は消さずに残し、一覧には出さない。
+    var sourceIDs: [UUID] = []
+    /// つなげた音声の中で、元の録音それぞれが始まる時刻。最初は 0。
+    var segmentStarts: [Double] = []
+    /// 「続きを録音」で録ったもの。元の録音につなげ終わるまで、一覧に出さず処理もしない。
+    var continuationOf: UUID?
+
     init(id: UUID = UUID(), title: String, createdAt: Date = .now, audioFileName: String, state: RecordingState) {
         self.id = id
         self.title = title
@@ -140,4 +148,16 @@ final class Recording {
 
     /// 処理中は削除や書き換えをさせない。
     var isSettled: Bool { state == .ready || state == .failed }
+
+    var isMerged: Bool { !sourceIDs.isEmpty }
+
+    /// つなぎ目の時刻(2つ目以降の録音が始まるところ)。直前の AudioMerger.gap 秒は、つなげるときに入れた無音。
+    var seams: [Double] { Array(segmentStarts.dropFirst()) }
+
+    /// 一覧に出さず、処理もしない録音。ゴミ箱に入っていないつなげた録音の元と、つなげる前の続きの録音。
+    static func hiddenIDs(in recordings: [Recording]) -> Set<UUID> {
+        var hidden = Set(recordings.filter { $0.trashedAt == nil && $0.isMerged }.flatMap(\.sourceIDs))
+        for recording in recordings where recording.continuationOf != nil { hidden.insert(recording.id) }
+        return hidden
+    }
 }

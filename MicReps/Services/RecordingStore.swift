@@ -32,11 +32,15 @@ final class RecordingStore {
         return try? context.fetch(descriptor).first
     }
 
-    func createForRecording() throws -> Recording {
+    /// continuing を渡すと、その録音の続きとして録る。録り終えたら AppModel がつなげる。
+    func createForRecording(continuing target: Recording? = nil) throws -> Recording {
         let id = UUID()
+        let title = try target.map { "\($0.title)の続き" } ?? nextTitle()
         let recording = Recording(
-            id: id, title: try nextTitle(), audioFileName: paths.caf(id).lastPathComponent, state: .recording
+            id: id, title: title,
+            audioFileName: paths.caf(id).lastPathComponent, state: .recording
         )
+        recording.continuationOf = target?.id
         context.insert(recording)
         do {
             try context.save()
@@ -64,6 +68,77 @@ final class RecordingStore {
             throw error
         }
         return recording
+    }
+
+    func hiddenIDs() throws -> Set<UUID> { Recording.hiddenIDs(in: try all()) }
+
+    enum MergeError: LocalizedError {
+        case notReady, tooFew, duplicate
+
+        var errorDescription: String? {
+            switch self {
+            case .notReady: "保存が終わっていない録音は、つなげられません。"
+            case .tooFew: "つなげるには、録音を2つ以上選んでください。"
+            case .duplicate: "同じ録音が重なっているため、つなげられません。"
+            }
+        }
+    }
+
+    /// 録音を並び順どおりにつなげて、新しい録音を作る。元の録音には触れず、一覧に出さなくなるだけ。
+    /// つなげた録音が含まれていれば元の録音に戻してからつなげ、置き換えたものは消す(元の録音から作り直せるため)。
+    /// 名前と日時は、最初の録音のものを使う。
+    func merge(_ inputs: [Recording], freeSpace: Int64?) async throws -> Recording {
+        guard inputs.count >= 2 else { throw MergeError.tooFew }
+        var pieces: [UUID] = []
+        var replaced: [UUID] = []
+        for input in inputs {
+            guard input.state == .ready, input.trashedAt == nil else { throw MergeError.notReady }
+            let sources = input.sourceIDs.compactMap(recording)
+            if input.isMerged, sources.count == input.sourceIDs.count, sources.allSatisfy({ $0.state == .ready }) {
+                pieces += input.sourceIDs
+                replaced.append(input.id)
+            } else {
+                pieces.append(input.id)
+            }
+        }
+        guard Set(pieces).count == pieces.count else { throw MergeError.duplicate }
+        let title = inputs[0].title
+        let createdAt = inputs[0].createdAt
+        let urls = pieces.compactMap(recording).map(paths.audio)
+
+        let id = UUID()
+        let partial = paths.recordings.appending(path: id.uuidString + AudioImporter.partialSuffix)
+        let starts = try await AudioMerger.merge(urls, to: partial, freeSpace: freeSpace)
+        // 待っている間に消されていないか確かめる。
+        let sources = pieces.compactMap(recording)
+        guard sources.count == pieces.count, replaced.allSatisfy({ recording($0)?.isSettled == true }) else {
+            try? FileManager.default.removeItem(at: partial)
+            throw MergeError.notReady
+        }
+
+        let caf = paths.caf(id)
+        try FileManager.default.moveItem(at: partial, to: caf)
+        let merged = Recording(id: id, title: title, createdAt: createdAt, audioFileName: caf.lastPathComponent, state: .converting)
+        merged.sourceIDs = pieces
+        merged.segmentStarts = starts
+        context.insert(merged)
+        for source in sources { source.continuationOf = nil }
+        do {
+            try saveOrRollback()
+        } catch {
+            try? FileManager.default.removeItem(at: caf)
+            throw error
+        }
+        // 新しい録音を保存できてから消す。途中で落ちても、両方が残るだけで済む。
+        for old in replaced.compactMap(recording) { try? deleteFilesAndRow(old) }
+        beginFinalizing(merged)
+        return merged
+    }
+
+    /// 続きの録音を、つなげずに普通の録音として残す。つなげる先が無くなったときに使う。
+    func detachContinuation(_ recording: Recording) throws {
+        recording.continuationOf = nil
+        try saveOrRollback()
     }
 
     func nextTitle() throws -> String {

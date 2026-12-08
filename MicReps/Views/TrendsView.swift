@@ -9,9 +9,15 @@ struct TrendsView: View {
     @State private var history: [SpeakingMetrics] = []
     @Environment(\.openWindow) private var openWindow
 
+    /// 一覧に出ているものだけを数える。つなげた録音の元は、つなげた録音として1本に数える。
+    private var listed: [Recording] {
+        let hidden = Recording.hiddenIDs(in: recordings)
+        return recordings.filter { $0.trashedAt == nil && !hidden.contains($0.id) }
+    }
+
     /// 分析が変わったときだけ数値を作り直す。
     private var cacheKey: [String] {
-        recordings.filter { $0.trashedAt == nil }
+        listed
             .map { "\($0.id)-\($0.analyzedAt?.timeIntervalSince1970 ?? 0)-\($0.title)" }
     }
 
@@ -41,7 +47,7 @@ struct TrendsView: View {
         .frame(minWidth: 680, minHeight: 480)
         .navigationTitle("振り返り")
         .onChange(of: cacheKey, initial: true) {
-            history = recordings.filter { $0.trashedAt == nil }.compactMap(SpeakingMetrics.init)
+            history = listed.compactMap(SpeakingMetrics.init)
         }
     }
 
